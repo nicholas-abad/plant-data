@@ -24,6 +24,7 @@ tracker; every coal aggregate downstream filters `tracker = 'GCPT'`.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -256,6 +257,8 @@ UNIT_COLUMNS = [
     "combustion_tech",
     "conversion_to_id",
     "conversion_to_fuel",
+    "captive_industries",
+    "captive_use",
     "gem_release",
     "fetched_at",
 ]
@@ -263,6 +266,10 @@ UNIT_COLUMNS = [
 # after a fuel conversion (its twin in GOGPT/GBPT, e.g. Montour 1 -> gas unit
 # G100001017952); conversion_to_fuel is GEM's text for the new fuel. Both are
 # NULL for units without a conversion. Tracker #10.
+# captive_industries: the industries a captive unit
+# supplies, from GEM's "captive" list (e.g. ["aluminum"] -> "aluminum");
+# captive_use: what it supplies them, GEM's captive_industry_use (power, heat
+# or both). Both NULL for a grid unit. Tracker #54 ("Captive, not reported").
 DETAIL_UNIT_COLUMNS = [
     "start_year",
     "retired_year",
@@ -272,7 +279,17 @@ DETAIL_UNIT_COLUMNS = [
     "combustion_tech",
     "conversion_to_id",
     "conversion_to_fuel",
+    "captive_industries",
+    "captive_use",
 ]
+DETAIL_TEXT_COLUMNS = (
+    "coal_type",
+    "combustion_tech",
+    "conversion_to_id",
+    "conversion_to_fuel",
+    "captive_industries",
+    "captive_use",
+)
 DETAIL_LOCATION_COLUMNS = ["name_other", "name_local", "location_accuracy"]
 SNAPSHOT_COLUMNS = [
     "gem_unit_id",
@@ -420,21 +437,25 @@ def parse_period(period: str) -> tuple[int, int]:
     return int(m.group(2)), int(m.group(1))
 
 
-DETAIL_TEXT_COLUMNS = (
-    "coal_type",
-    "combustion_tech",
-    "conversion_to_id",
-    "conversion_to_fuel",
-)
-
-
 def _detail_text_as_object(units: pd.DataFrame) -> pd.DataFrame:
     """The frame with its detail text columns as object dtype.
 
-    They start all-NULL (float) in the core frames, and pandas refuses to put a
-    GEM ID or a fuel name into a float column.
+    They start all-NULL (float) in the core frames, and pandas refuses to put
+    text into a float column.
     """
     return units.astype({col: object for col in DETAIL_TEXT_COLUMNS})
+
+
+def _captive_industries(value) -> str | None:
+    """GEM's captive list as text: '["aluminum", "chemicals"]' -> "aluminum, chemicals"."""
+    if not value:
+        return None
+    industries = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(industries, list) or not all(
+        isinstance(i, str) for i in industries
+    ):
+        raise GemApiError(f"unexpected captive value {value!r}")
+    return ", ".join(industries) or None
 
 
 def apply_details(
@@ -465,6 +486,8 @@ def apply_details(
         units.at[unit_id, "combustion_tech"] = f.get("combustion_technology")
         units.at[unit_id, "conversion_to_id"] = f.get("conversion_to_id") or None
         units.at[unit_id, "conversion_to_fuel"] = f.get("conversion_to_fuel") or None
+        units.at[unit_id, "captive_industries"] = _captive_industries(f.get("captive"))
+        units.at[unit_id, "captive_use"] = f.get("captive_industry_use") or None
         loc_id = units.at[unit_id, "gem_location_id"]
         if loc_id in locations.index:
             for src, dst in (
