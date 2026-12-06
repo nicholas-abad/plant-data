@@ -24,7 +24,12 @@ there places none of its units, and an accepted code places units only at the
 accepted location.
 
 Generators no GEM unit claims get a fallback row at their plant's crosswalk
-link, so the tracker still shows their generation on the right plant.
+link, so the tracker still shows their generation on the right plant. The
+exception is a coal generator under 30 MW (Form 860 nameplate): GEM does not
+list coal units that small, so it gets no row and the tracker leaves it out of
+its plant, for generation and capacity factor alike (tracker issue #24). E.g.
+Healy (plant 6288): Unit 2 (50 MW) is GEM's only unit there and stays; Unit 1
+(28 MW) is left out, so the plant reads 288 GWh in 2025 instead of 443.
 """
 
 from __future__ import annotations
@@ -45,6 +50,8 @@ from .utils import get_crosswalk_dir
 
 METHOD = "gem-eia-id"
 NEVER_RAN = {"planned", "cancelled"}
+# GEM's Global Coal Plant Tracker lists coal units from 30 MW up.
+GEM_MIN_COAL_UNIT_MW = 30
 # Generators known to have generation but no Form 860 row (see no_fuel_findings).
 NO_FUEL_EXCEPTIONS_FILE = get_crosswalk_dir() / "eia_no_fuel_exceptions.csv"
 
@@ -181,16 +188,42 @@ def build_eia_unit_map(
 
 
 def pull_generators(engine) -> pd.DataFrame:
-    """Every generator with generation, and its Form 860 technology (keyed join)."""
+    """Every generator with generation, and its Form 860 technology and nameplate (keyed join)."""
     with engine.connect() as conn:
         return pd.read_sql(
             text(
-                "SELECT DISTINCT e.plant_code::text AS plant_code, e.generator_id, i.technology "
+                "SELECT DISTINCT e.plant_code::text AS plant_code, e.generator_id, i.technology, "
+                "i.nameplate_capacity_mw "
                 "FROM mv_eia_unit_monthly e LEFT JOIN eia_generator_info i "
                 "ON i.plant_code = e.plant_code AND i.generator_id = e.generator_id"
             ),
             conn,
         )
+
+
+def fallback_units(gens: pd.DataFrame) -> pd.DataFrame:
+    """The generators that get a fallback row if no GEM unit claims them.
+
+    ``gens``: plant_code, generator_id, technology, nameplate_capacity_mw of
+    pull_generators. Every generator except coal ones under
+    GEM_MIN_COAL_UNIT_MW; a generator without a nameplate stays.
+    """
+    is_coal = gens["technology"].isin(COAL_TECHNOLOGIES)
+    small = is_coal & (gens["nameplate_capacity_mw"] < GEM_MIN_COAL_UNIT_MW)
+    if small.any():
+        logger.info(
+            f"unit_gem_map EIA: {small.sum():,} coal generators under {GEM_MIN_COAL_UNIT_MW} MW "
+            "get no fallback row (GEM lists no coal units that small)"
+        )
+    return pd.DataFrame(
+        {
+            "source_system": "EIA",
+            "plant_key": gens["plant_code"],
+            "unit_key": gens["generator_id"],
+            "fuel": gens["technology"],
+            "is_coal": is_coal,
+        }
+    )[~small].drop_duplicates(["plant_key", "unit_key"])
 
 
 def build_from_db(
@@ -206,15 +239,7 @@ def build_from_db(
     cands["generator_id"] = key_with_db(engine, cands)
     gens = pull_generators(engine)
     matched, miss = build_eia_unit_map(gens, cands, units)
-    every = pd.DataFrame(
-        {
-            "source_system": "EIA",
-            "plant_key": gens["plant_code"],
-            "unit_key": gens["generator_id"],
-            "fuel": gens["technology"],
-            "is_coal": gens["technology"].isin(COAL_TECHNOLOGIES),
-        }
-    ).drop_duplicates(["plant_key", "unit_key"])
+    every = fallback_units(gens)
     eia = crosswalk[(crosswalk["source_system"] == "EIA") & crosswalk["gem_location_id"].notna()]
     out = with_fallback(matched, every, dict(zip(eia["plant_code"].astype(str), eia["gem_location_id"])))
     logger.info(
