@@ -25,8 +25,8 @@ accepted location.
 
 Generators no GEM unit claims get a fallback row at their plant's crosswalk
 link, so the tracker still shows their generation on the right plant. The
-exception is a coal generator under 30 MW (Form 860 nameplate): GEM does not
-list coal units that small, so it gets no row and the tracker leaves it out of
+exception is a coal generator under 30 MW (Form 860 nameplate) that GEM's IDs
+do not mention at all: GEM does not list coal units that small, so it gets no row and the tracker leaves it out of
 its plant, for generation and capacity factor alike (tracker issue #24). E.g.
 Healy (plant 6288): Unit 2 (50 MW) is GEM's only unit there and stays; Unit 1
 (28 MW) is left out, so the plant reads 288 GWh in 2025 instead of 443.
@@ -201,20 +201,27 @@ def pull_generators(engine) -> pd.DataFrame:
         )
 
 
-def fallback_units(gens: pd.DataFrame) -> pd.DataFrame:
-    """The generators that get a fallback row if no GEM unit claims them.
+def fallback_units(gens: pd.DataFrame, claimed: set[tuple[str, str]]) -> pd.DataFrame:
+    """The generators that get a fallback row if no GEM unit is matched to them.
 
     ``gens``: plant_code, generator_id, technology, nameplate_capacity_mw of
-    pull_generators. Every generator except coal ones under
-    GEM_MIN_COAL_UNIT_MW; a generator without a nameplate stays.
+    pull_generators. ``claimed``: every (plant_code, keyed generator_id) GEM's
+    IDs name, before the plant-code review and the choice between units.
+    Every generator except coal ones under GEM_MIN_COAL_UNIT_MW that GEM does
+    not name; one GEM names but the match left open (a tie, a held-back plant
+    code) keeps its row, and so does one without a nameplate.
     """
     is_coal = gens["technology"].isin(COAL_TECHNOLOGIES)
-    small = is_coal & (gens["nameplate_capacity_mw"] < GEM_MIN_COAL_UNIT_MW)
+    named = pd.Series(
+        [k in claimed for k in zip(gens["plant_code"], gens["generator_id"])], index=gens.index, dtype=bool
+    )
+    small = is_coal & (gens["nameplate_capacity_mw"] < GEM_MIN_COAL_UNIT_MW) & ~named
     if small.any():
         logger.info(
-            f"unit_gem_map EIA: {small.sum():,} coal generators under {GEM_MIN_COAL_UNIT_MW} MW "
-            "get no fallback row (GEM lists no coal units that small)"
+            f"unit_gem_map EIA: {small.sum():,} coal generators under {GEM_MIN_COAL_UNIT_MW} MW that GEM "
+            "does not name are left out of their plant"
         )
+        logger.debug(f"left out: {sorted(zip(gens.loc[small, 'plant_code'], gens.loc[small, 'generator_id']))}")
     return pd.DataFrame(
         {
             "source_system": "EIA",
@@ -235,11 +242,13 @@ def build_from_db(
             "unit_gem_map EIA rows not built: the database lacks eia_generator_key() (ETL migration 023)"
         )
         return None
-    cands = apply_review(gem_candidates(pd.read_parquet(SNAPSHOT_FILE)), eia_gem_ids.load_review())
+    cands = gem_candidates(pd.read_parquet(SNAPSHOT_FILE))
     cands["generator_id"] = key_with_db(engine, cands)
+    claimed = set(zip(cands["plant_code"].astype(str), cands["generator_id"]))
+    cands = apply_review(cands, eia_gem_ids.load_review())
     gens = pull_generators(engine)
     matched, miss = build_eia_unit_map(gens, cands, units)
-    every = fallback_units(gens)
+    every = fallback_units(gens, claimed)
     eia = crosswalk[(crosswalk["source_system"] == "EIA") & crosswalk["gem_location_id"].notna()]
     out = with_fallback(matched, every, dict(zip(eia["plant_code"].astype(str), eia["gem_location_id"])))
     logger.info(

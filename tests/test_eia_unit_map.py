@@ -137,15 +137,30 @@ def test_small_coal_units_gem_does_not_list_get_no_fallback_row():
         [
             ("6288", "2", "Conventional Steam Coal", 50.0),
             ("6288", "1", "Conventional Steam Coal", 28.0),
+            ("6288", "3", "Conventional Steam Coal", 25.0),  # small, but GEM's unit: stays matched
+            ("6288", "4", "Conventional Steam Coal", 20.0),  # small, GEM names it but two units tie: stays
+            ("6288", "5", "Conventional Steam Coal", 30.0),  # exactly 30 MW: GEM's size, stays
             ("6288", "IC1", "Petroleum Liquids", 2.8),  # small but not coal: stays
             ("7", "1", "Conventional Steam Coal", None),  # no nameplate: stays
         ],
         columns=["plant_code", "generator_id", "technology", "nameplate_capacity_mw"],
     )
-    matched, _ = build_eia_unit_map(gens_, cands([("6288", "2", "G_RP1", "L_HEALY")]), UNITS)
-    out = with_fallback(matched, fallback_units(gens_), {"6288": "L_HEALY", "7": "L_7"})
+    c = cands(
+        [
+            ("6288", "2", "G_RP1", "L_HEALY"),
+            ("6288", "3", "G_RP2", "L_HEALY"),
+            ("6288", "4", "G_TIE_A", "L_HEALY"),
+            ("6288", "4", "G_TIE_B", "L_HEALY"),
+        ]
+    )
+    matched, _ = build_eia_unit_map(gens_, c, UNITS)
+    claimed = set(zip(c["plant_code"], c["generator_id"]))
+    out = with_fallback(matched, fallback_units(gens_, claimed), {"6288": "L_HEALY", "7": "L_7"})
     assert sorted(zip(out["plant_key"], out["unit_key"], out["map_source"])) == [
         ("6288", "2", "gem-eia-id"),
+        ("6288", "3", "gem-eia-id"),
+        ("6288", "4", "crosswalk-plant"),
+        ("6288", "5", "crosswalk-plant"),
         ("6288", "IC1", "crosswalk-plant"),
         ("7", "1", "crosswalk-plant"),
     ]
