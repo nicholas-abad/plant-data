@@ -553,7 +553,15 @@ def pull_plant_names(engine, sources: list[str] | None = None) -> pd.DataFrame:
         # ons_untracked_fuel: the plant only ever reports fuels no GEM tracker
         # in gem_locations covers (hydro, wind, solar, nuclear) — feeds the
         # non-coal veto (a hydro dam fuzzing onto a namesake bagasse plant).
-        "ONS": "SELECT plant AS plant_name, bool_and(fuel_type IN ('Hidráulica', 'Eólica', 'Fotovoltaica', 'Nuclear')) AS ons_untracked_fuel FROM ons_generation_data WHERE plant IS NOT NULL GROUP BY 1",
+        # mv instead of the raw table, as for ENTSOE: with ONS all fuels
+        # loaded (24M rows on staging) the raw scan ran past the 120s
+        # statement timeout; the mat view groups by plant and fuel, so it
+        # gives the same plants and flags (verified on staging: 820 = 820,
+        # 0 differences). The weekly refresh-views job refreshes it;
+        # rebuild-crosswalk waits for that job but does not require it to
+        # succeed, so after a failed refresh a plant new that week is added
+        # one week later (as for ENTSOE). Manual runs: refresh the view first.
+        "ONS": "SELECT plant AS plant_name, bool_and(fuel_type IN ('Hidráulica', 'Eólica', 'Fotovoltaica', 'Nuclear')) AS ons_untracked_fuel FROM mv_ons_plant_monthly WHERE plant IS NOT NULL GROUP BY 1",
         "OE": "SELECT DISTINCT facility_name AS plant_name, latitude, longitude FROM oe_facility_generation_data WHERE facility_name IS NOT NULL",
         # occto_has_coal: whether the plant ever reports coal — feeds the
         # non-coal veto (a gas unit fuzzing onto a coal site's alias).
