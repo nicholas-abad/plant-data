@@ -235,6 +235,37 @@ def test_ons_untracked_fuels_have_no_gem_tracker():
     assert set(gem_api.TRACKERS.values()) == {"GCPT", "GOGPT", "GBPT"}
 
 
+@pytest.mark.parametrize(
+    ("source", "view"), [("ENTSOE", "mv_entsoe_plant_monthly"), ("ONS", "mv_ons_plant_monthly")]
+)
+def test_large_sources_pull_plant_names_from_their_monthly_view(monkeypatch, source, view):
+    # The raw ENTSO-E and ONS all-fuel tables hold tens of millions of rows;
+    # scanning them ran past the 120s statement timeout (ONS on staging).
+    seen = []
+
+    def read_sql(sql, conn):
+        seen.append(str(sql))
+        return pd.DataFrame(columns=["plant_name"])
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, *args):
+            return None
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(bc.pd, "read_sql", read_sql)
+    bc.pull_plant_names(_Engine(), sources=[source])
+    assert f"FROM {view} " in seen[0], seen[0]
+
+
 def test_unit_group_suffix_links_to_the_station(gem, monkeypatch):
     # 'Muja CD' / 'Muja AB': OE's unit-group names for GEM's 'Muja power station'
     locs = gemref._TABLES["locations"].copy()
