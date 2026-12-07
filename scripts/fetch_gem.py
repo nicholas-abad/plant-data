@@ -1,11 +1,15 @@
 """Mirror GEM's power-plant trackers into Neon: gem_locations, gem_units, gem_unit_status_snapshots.
 
+Also writes gem_plant_capacity_yearly, each plant's coal capacity running per
+year (src/gem_api.plant_capacity_by_year), derived from gem_units.
+
 Usage:
     uv run python scripts/fetch_gem.py                 # core pull; detail pull only if GEM released
     uv run python scripts/fetch_gem.py --force-detail  # detail pull regardless (≈ 40 min)
     uv run python scripts/fetch_gem.py --no-detail     # core pull only, carry previous details over
     uv run python scripts/fetch_gem.py --dry-run       # write parquet to data/cache/gem/, touch nothing in Neon
     uv run python scripts/fetch_gem.py --dry-run --max-detail 20   # smoke test the detail path (dry run is implied)
+    uv run python scripts/fetch_gem.py --plant-capacity-only  # rebuild gem_plant_capacity_yearly from gem_units, no API calls
 
 Tables are swapped in with bootstrap_neon_db._atomic_replace_table (grants
 preserved, empty frames refused). gem_external_ids is created empty and left
@@ -38,6 +42,7 @@ sys.path.insert(0, str(ROOT))
 from bootstrap_neon_db import _atomic_replace_table, get_engine  # noqa: E402
 from src.gem_api import (  # noqa: E402
     LOCATION_COLUMNS,
+    PLANT_CAPACITY_FIRST_YEAR,
     TRACKERS,
     UNIT_COLUMNS,
     GemApiError,
@@ -48,6 +53,7 @@ from src.gem_api import (  # noqa: E402
     check_frames,
     detail_scope,
     now_utc,
+    plant_capacity_by_year,
     releases_from_sources,
 )
 
@@ -75,6 +81,9 @@ POST_LOAD_SQL = {
     ],
     "gem_unit_status_snapshots": [
         "ALTER TABLE gem_unit_status_snapshots ADD PRIMARY KEY (gem_unit_id, period_year, period_half)",
+    ],
+    "gem_plant_capacity_yearly": [
+        "ALTER TABLE gem_plant_capacity_yearly ADD PRIMARY KEY (gem_location_id, year)",
     ],
 }
 
@@ -159,6 +168,18 @@ def run_detail_pull(
     return details
 
 
+def write_plant_capacity(engine, units: pd.DataFrame, last_year: int) -> None:
+    """Swap in gem_plant_capacity_yearly, built from ``units`` (gem_units)."""
+    capacity = plant_capacity_by_year(units, PLANT_CAPACITY_FIRST_YEAR, last_year)
+    _atomic_replace_table(
+        engine, capacity, "gem_plant_capacity_yearly", POST_LOAD_SQL["gem_plant_capacity_yearly"]
+    )
+    logger.success(
+        f"gem_plant_capacity_yearly: {len(capacity):,} plant-years, "
+        f"{capacity['gem_location_id'].nunique():,} plants, {PLANT_CAPACITY_FIRST_YEAR}-{last_year}"
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -187,7 +208,20 @@ def main() -> int:
         default=0.25,
         help="seconds between API calls (default 0.25)",
     )
+    ap.add_argument(
+        "--plant-capacity-only",
+        action="store_true",
+        help="only rebuild gem_plant_capacity_yearly from the stored gem_units",
+    )
     args = ap.parse_args()
+    if args.plant_capacity_only:
+        engine = get_engine()
+        units, _, _ = read_previous(engine)
+        if units.empty:
+            logger.error("gem_units is empty or missing: run a full fetch first")
+            return 2
+        write_plant_capacity(engine, units, now_utc().year)
+        return 0
     if args.max_detail is not None and not args.dry_run:
         logger.warning(
             "--max-detail implies --dry-run: a partial detail pull must never reach Neon"
@@ -300,6 +334,10 @@ def main() -> int:
             ("gem_locations", locations),
             ("gem_units", units),
             ("gem_unit_status_snapshots", snapshots),
+            (
+                "gem_plant_capacity_yearly",
+                plant_capacity_by_year(units, PLANT_CAPACITY_FIRST_YEAR, fetched_at.year),
+            ),
         ):
             df.to_parquet(DRYRUN_DIR / f"{name}.parquet", index=False)
         logger.info(f"dry run: parquet written to {DRYRUN_DIR}")
@@ -308,6 +346,7 @@ def main() -> int:
         engine, locations, "gem_locations", POST_LOAD_SQL["gem_locations"]
     )
     _atomic_replace_table(engine, units, "gem_units", POST_LOAD_SQL["gem_units"])
+    write_plant_capacity(engine, units, fetched_at.year)
     if not snapshots.empty:
         _atomic_replace_table(
             engine,

@@ -554,6 +554,51 @@ class PullSummary:
     problems: list[str] = field(default_factory=list)
 
 
+# First year of gem_plant_capacity_yearly: the earliest generation month of any
+# source the tracker shows (ENTSO-E, November 2018).
+PLANT_CAPACITY_FIRST_YEAR = 2018
+PLANT_CAPACITY_COLUMNS = ["gem_location_id", "year", "capacity_mw", "coal_units"]
+
+
+def plant_capacity_by_year(
+    units: pd.DataFrame, first_year: int, last_year: int
+) -> pd.DataFrame:
+    """Each plant's coal (GCPT) capacity running in each year, for capacity factors.
+
+    A plant's capacity factor for a past month must divide by the units that
+    were running then, not by today's (tracker #59: Satpura's units 6-9,
+    830 MW, retired in 2025, so January 2019 read 190% on today's 500 MW).
+    GEM gives years only, so a unit counts in a year when:
+
+    - operating: from its start year on, or every year if GEM has none;
+    - retired: from its start year (every year if none) through its
+      retirement year, the whole of that year included (never, if GEM
+      gives no retirement year);
+    - mothballed (a sub-status): never, as GEM gives no year it stopped;
+    - planned, cancelled or anything else: never.
+
+    Example: units 6-9 (830 MW, retired 2025) and 10-11 (500 MW, started
+    2013) give 1,330 MW for 2018-2025 and 500 MW from 2026.
+
+    Returns one row per plant and year with capacity, ``PLANT_CAPACITY_COLUMNS``.
+    """
+    coal = units[(units["tracker"] == "GCPT") & units["capacity_mw"].notna()]
+    coal = coal[coal["sub_status"].fillna("") != "mothballed"]
+    start = pd.to_numeric(coal["start_year"], errors="coerce")
+    retired = pd.to_numeric(coal["retired_year"], errors="coerce")
+    years = pd.Series(range(first_year, last_year + 1), name="year")
+    grid = coal.assign(start=start, retired=retired).merge(years, how="cross")
+    started = grid["start"].isna() | (grid["start"] <= grid["year"])
+    running = (grid["status"] == "operating") & started
+    running |= (grid["status"] == "retired") & started & (grid["year"] <= grid["retired"])
+    out = (
+        grid[running]
+        .groupby(["gem_location_id", "year"], as_index=False)
+        .agg(capacity_mw=("capacity_mw", "sum"), coal_units=("gem_unit_id", "size"))
+    )
+    return out[PLANT_CAPACITY_COLUMNS].sort_values(["gem_location_id", "year"], ignore_index=True)
+
+
 def check_frames(
     locations: pd.DataFrame,
     units: pd.DataFrame,
