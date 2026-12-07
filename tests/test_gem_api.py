@@ -17,6 +17,7 @@ from src.gem_api import (
     detail_scope,
     parse_period,
     parse_release,
+    plant_capacity_by_year,
     releases_from_sources,
 )
 
@@ -367,3 +368,49 @@ class TestClient:
         c.get("/a")
         c.get("/b")
         assert slept and 0 < slept[-1] <= 0.25
+
+
+def _unit(unit_id, mw, status, start=None, retired=None, sub_status=None, tracker="GCPT", loc="L1"):
+    return {
+        "gem_unit_id": unit_id,
+        "gem_location_id": loc,
+        "tracker": tracker,
+        "capacity_mw": mw,
+        "status": status,
+        "sub_status": sub_status,
+        "start_year": start,
+        "retired_year": retired,
+    }
+
+
+def test_a_past_year_is_rated_on_the_units_running_then_not_today():
+    # Satpura (tracker #59): units 6-9 retired in 2025, units 10-11 run on.
+    units = pd.DataFrame(
+        [_unit("U6", 200, "retired", 1979, 2025)]
+        + [_unit(f"U{n}", 210, "retired", 1980, 2025) for n in (7, 8, 9)]
+        + [_unit("U10", 250, "operating", 2013), _unit("U11", 250, "operating", 2013)]
+        + [_unit("U1", 62.5, "retired", 1967, 2014), _unit("U12", 660, "planned")]
+    )
+    out = plant_capacity_by_year(units, 2019, 2026).set_index("year")
+    assert out.loc[2019, "capacity_mw"] == 1330
+    assert out.loc[2025, "capacity_mw"] == 1330  # the whole retirement year counts
+    assert out.loc[2026, "capacity_mw"] == 500
+    assert out.loc[2026, "coal_units"] == 2
+
+
+@pytest.mark.parametrize(
+    ("unit", "years"),
+    [
+        (_unit("A", 100, "operating"), [2019, 2020]),  # no start year: always running
+        (_unit("B", 100, "operating", 2020), [2020]),  # from its start year
+        (_unit("C", 100, "retired", None, 2019), [2019]),  # no start year: up to retirement
+        (_unit("D", 100, "retired"), []),  # retired, year unknown
+        (_unit("E", 100, "retired", 1990, sub_status="mothballed"), []),
+        (_unit("F", 100, "cancelled"), []),
+        (_unit("G", 100, "operating", 2000, tracker="GOGPT"), []),  # gas, not coal
+        (_unit("H", None, "operating", 2000), []),  # no capacity on record
+    ],
+)
+def test_which_units_count_in_a_year(unit, years):
+    out = plant_capacity_by_year(pd.DataFrame([unit]), 2019, 2020)
+    assert out["year"].tolist() == years
