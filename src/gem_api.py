@@ -255,12 +255,18 @@ UNIT_COLUMNS = [
     "planned_retirement",
     "coal_type",
     "combustion_tech",
+    "conversion_to_id",
+    "conversion_to_fuel",
     "captive_industries",
     "captive_use",
     "gem_release",
     "fetched_at",
 ]
-# From /assets/{id} only. captive_industries: the industries a captive unit
+# From /assets/{id} only. conversion_to_id is the unit this coal unit became
+# after a fuel conversion (its twin in GOGPT/GBPT, e.g. Montour 1 -> gas unit
+# G100001017952); conversion_to_fuel is GEM's text for the new fuel. Both are
+# NULL for units without a conversion. Tracker #10.
+# captive_industries: the industries a captive unit
 # supplies, from GEM's "captive" list (e.g. ["aluminum"] -> "aluminum");
 # captive_use: what it supplies them, GEM's captive_industry_use (power, heat
 # or both). Both NULL for a grid unit. Tracker #54 ("Captive, not reported").
@@ -271,12 +277,16 @@ DETAIL_UNIT_COLUMNS = [
     "planned_retirement",
     "coal_type",
     "combustion_tech",
+    "conversion_to_id",
+    "conversion_to_fuel",
     "captive_industries",
     "captive_use",
 ]
 DETAIL_TEXT_COLUMNS = (
     "coal_type",
     "combustion_tech",
+    "conversion_to_id",
+    "conversion_to_fuel",
     "captive_industries",
     "captive_use",
 )
@@ -474,6 +484,8 @@ def apply_details(
         units.at[unit_id, "planned_retirement"] = _year(f.get("planned_retirement"))
         units.at[unit_id, "coal_type"] = f.get("coal_type")
         units.at[unit_id, "combustion_tech"] = f.get("combustion_technology")
+        units.at[unit_id, "conversion_to_id"] = f.get("conversion_to_id") or None
+        units.at[unit_id, "conversion_to_fuel"] = f.get("conversion_to_fuel") or None
         units.at[unit_id, "captive_industries"] = _captive_industries(f.get("captive"))
         units.at[unit_id, "captive_use"] = f.get("captive_industry_use") or None
         loc_id = units.at[unit_id, "gem_location_id"]
